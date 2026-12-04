@@ -1,0 +1,81 @@
+# NOT-BUG-AGENT - the whole app with one command:
+#
+#   docker compose up -d --build        # first time (builds the image with BGE-M3 inside, ~4 GB)
+#   docker compose up -d                # afterwards
+#
+# Services
+#   db         PostgreSQL 16 + pgvector (tickets, RCA, embeddings)        127.0.0.1:5433
+#   api        HTTP API: GET /api/v1/similar/CS-1234                     127.0.0.1:8000  (docs: /docs)
+#   scheduler  nightly sync at SYNC_TIME (default 23:30 Asia/Kolkata): CS tickets updated that day
+#              with RCA filled -> stored + embedded
+#
+# Settings come from .env (Jira credentials, thresholds, schedule, API key). See .env.example.
+name: not-bug-agent
+
+x-app: &app
+  build:
+    context: .
+    args:
+      # The embedding model baked into the image. Must match EMBEDDING_MODEL below.
+      EMBEDDING_MODEL: bge-m3
+      MODEL_HF_ID: BAAI/bge-m3
+      MODEL_TRUST_REMOTE_CODE: "false"
+  image: notbug-agent:2.0.0
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql://notbug:notbug@db:5432/notbug   # the db service (overrides .env)
+    EMBEDDING_MODEL: bge-m3                                   # the model baked into the image
+    API_HOST: 0.0.0.0                                         # inside the container; host port below
+    API_PORT: "8000"
+  depends_on:
+    db:
+      condition: service_healthy
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: notbug-pgvector
+    environment:
+      POSTGRES_USER: notbug
+      POSTGRES_PASSWORD: notbug
+      POSTGRES_DB: notbug
+    ports:
+      - "127.0.0.1:5433:5432"          # host access for the CLI / tests; remove to keep it internal
+    volumes:
+      - notbug_pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notbug -d notbug"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  api:
+    <<: *app
+    container_name: notbug-api
+    command: ["api"]
+    ports:
+      # host port = API_HOST_PORT (default 8000). Bound to localhost; use "0.0.0.0:..." (and set API_KEY)
+      # to accept calls from other machines.
+      - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s                     # model load
+
+  scheduler:
+    <<: *app
+    container_name: notbug-scheduler
+    command: ["scheduler"]
+
+volumes:
+  notbug_pgdata:

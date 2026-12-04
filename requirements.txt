@@ -1,0 +1,14 @@
+# Runtime dependencies (versions tested together).
+# PyTorch is installed separately, CPU-only, to avoid the multi-GB CUDA build:
+#   pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cpu
+sentence-transformers==6.3.0
+transformers==5.20.2
+numpy==2.2.6
+psycopg[binary]==3.3.9
+psycopg-pool==3.3.3
+pgvector==0.5.1
+requests==2.34.2
+python-dotenv==1.2.4
+fastapi==0.162.5
+uvicorn==0.54.0
+openpyxl==3.1.5          # Excel output of `notbug evaluate`

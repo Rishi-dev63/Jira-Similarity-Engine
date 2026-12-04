@@ -1,0 +1,15 @@
+# Only requirements.txt, docker/ and notbug/ are needed in the image
+.git
+.github
+.venv
+.env
+.env.*
+!.env.example
+**/__pycache__
+**/*.pyc
+.pytest_cache
+reports
+logs
+poc
+tests
+*.md
