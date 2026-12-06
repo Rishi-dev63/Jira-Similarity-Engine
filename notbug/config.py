@@ -163,6 +163,7 @@ class Settings:
 
     # Search / API
     top_k: int                       # matches returned (only those >= similarity_threshold)
+    require_rca: bool                # search only historical tickets whose RCA is filled
     api_key: str | None = field(repr=False)   # if set, the API requires header X-API-Key
     api_host: str = "0.0.0.0"
     api_port: int = 8000
@@ -280,6 +281,7 @@ def load_settings() -> Settings:
         embedding_max_seq_length=_env_int("EMBEDDING_MAX_SEQ_LENGTH", 2048),
         embedding_batch_size=_env_int("EMBEDDING_BATCH_SIZE", 8),
         top_k=top_k,
+        require_rca=_env_bool("REQUIRE_RCA", True),
         api_key=_env("API_KEY"),
         api_host=_env("API_HOST", "0.0.0.0"),
         api_port=_env_int("API_PORT", 8000),

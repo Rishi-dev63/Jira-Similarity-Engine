@@ -178,3 +178,43 @@ def test_api_key_required_when_configured(service, settings):
         assert c.get("/api/v1/similar/CS-900", headers={"X-API-Key": "wrong"}).status_code == 401
         assert c.get("/api/v1/similar/CS-900", headers={"X-API-Key": "s3cret"}).status_code == 200
         assert c.get("/health").status_code == 200                 # health stays open for probes
+
+
+# --- only past tickets with RCA ---------------------------------------------------------------
+
+def test_rca_only_returns_only_tickets_with_rca(service):
+    # all tickets: CS-1 (has RCA) and others without RCA can match
+    every = service.search_ticket("CS-900", threshold=0, rca_only=False)
+    assert any(m.rca is None for m in every.matches)
+    # RCA only: every returned match has an RCA, top-3 is taken among those
+    with_rca = service.search_ticket("CS-900", threshold=0, rca_only=True)
+    assert with_rca.rca_only and with_rca.matches and all(m.rca for m in with_rca.matches)
+    assert [m.jira_id for m in with_rca.matches] == ["CS-1"]          # only CS-1 has an RCA in this history
+
+
+def test_rca_only_is_the_default_setting(service, settings):
+    service.settings = replace(settings, require_rca=True)
+    res = service.search_ticket("CS-900", threshold=0)
+    assert res.rca_only and all(m.rca for m in res.matches)
+    # blank RCA counts as missing
+    with service._connection() as conn:
+        conn.execute("UPDATE historical_issues SET rca = '   ' WHERE jira_id = 'CS-1'")
+    res = service.search_ticket("CS-900", threshold=0)
+    assert res.matches == [] and res.closest is None
+
+
+def test_api_rca_only_parameter(service, settings):
+    with _client(service, settings) as c:
+        body = c.get("/api/v1/similar/CS-900", params={"threshold": 0, "rca_only": True}).json()
+        assert body["rca_only"] is True and [m["jira_id"] for m in body["matches"]] == ["CS-1"]
+        body = c.get("/api/v1/similar/CS-900", params={"threshold": 0, "rca_only": False}).json()
+        assert body["rca_only"] is False and len(body["matches"]) == 3
+        assert c.get("/health").json()["tickets_with_rca"] == 1
+
+
+def test_tickets_from_nightly_sync_are_never_stale(conn, settings):
+    """A ticket the sync added (newer than the history cutoff) must not be flagged/pruned by `ingest`."""
+    run_sync(settings, FakeJira([[issue("CS-960", "report download fails with 500", rca="Cache bug")]]), conn,
+             FakeEmbedder(), "customfield_1", RCA_FIELD)
+    res = run_ingest(settings, FakeJira(PAGES), conn, FakeEmbedder(), "customfield_1", rca_field_id=RCA_FIELD)
+    assert res.completed and "CS-960" not in (res.stale or [])

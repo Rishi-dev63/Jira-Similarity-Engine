@@ -170,15 +170,17 @@ def _print_result(s: Settings, res, full: bool) -> None:
     if q.get("jira_id") or q.get("summary"):
         print(f"\nQuery: {q.get('jira_id') or '-'}  {one_line(q.get('summary') or '', 90)}"
               + (f"  [{q['status']}]" if q.get("status") else "") + (f"  product: {q['product']}" if q.get("product") else ""))
+    scope = "historical ticket with RCA" if res.rca_only else "historical ticket"
     if not res.matches:
         if res.closest:
-            print(f"\nNo historical ticket reaches the threshold {res.threshold:.2f} ({res.model}). "
+            print(f"\nNo {scope} reaches the threshold {res.threshold:.2f} ({res.model}). "
                   f"Closest: {res.closest['jira_id']} at {res.closest['similarity']:.4f}. "
                   "Use --threshold 0 to see the top matches.")
         else:
-            print("No historical issues found (is the database populated? run `ingest`).")
+            print(f"No {scope} found (is the database populated? run `ingest`).")
         return
-    print(f"\nModel {res.model}: {len(res.matches)} similar historical issue(s) with similarity >= {res.threshold:.2f}:\n")
+    plural = "historical tickets with RCA" if res.rca_only else "historical tickets"
+    print(f"\nModel {res.model}: {len(res.matches)} similar {plural} (similarity >= {res.threshold:.2f}):\n")
     qp = (q.get("product") or "").strip().lower()
     for m in res.matches:
         same = " (same product)" if qp and m.product and qp in m.product.lower() else ""
@@ -210,11 +212,12 @@ def cmd_search(s: Settings, args) -> int:
     service = SimilarityService(s, make_embedder(s), lambda: single_connection(conn), client_factory=jira)
     ticket = args.ticket or (args.jira_id if not (args.description or args.description_file or args.summary) else None)
     interactive = not ticket and not args.description and not args.description_file and not args.summary
+    rca_only = False if args.all_tickets else None          # None = REQUIRE_RCA setting (default true)
     try:
         while True:
             try:
                 if ticket:                                   # fetch from Jira by ID
-                    res = service.search_ticket(ticket, top_k=args.top_k)
+                    res = service.search_ticket(ticket, top_k=args.top_k, rca_only=rca_only)
                 else:
                     if interactive:
                         jira_id = input("New Jira ID (e.g. CS-4400; Enter = fetch nothing): ").strip() or None
@@ -222,7 +225,7 @@ def cmd_search(s: Settings, args) -> int:
                         description = read_multiline("Description:")
                         product = input("Product: ").strip() or None
                         if jira_id and not summary and not description:
-                            res = service.search_ticket(jira_id, top_k=args.top_k)
+                            res = service.search_ticket(jira_id, top_k=args.top_k, rca_only=rca_only)
                             jira_id = None
                     else:
                         jira_id, summary, product = args.jira_id, args.summary, args.product
@@ -235,7 +238,8 @@ def cmd_search(s: Settings, args) -> int:
                         if args.show_query_text:
                             src, text = build_embed_text(summary, description)
                             print(f"\n--- text embedded for the query ({src}) ---\n{text}\n---")
-                        res = service.search_text(summary, description, product, jira_id, top_k=args.top_k)
+                        res = service.search_text(summary, description, product, jira_id, top_k=args.top_k,
+                                                  rca_only=rca_only)
             except (TicketNotFound, EmptyTicket, ValueError) as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 if not interactive:
@@ -454,6 +458,8 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--full", action="store_true", help="with --format text: print full descriptions")
     q.add_argument("--summary", help="summary/title of the new issue (recommended)")
     q.add_argument("--show-query-text", action="store_true", help="print the cleaned text that is embedded")
+    q.add_argument("--all-tickets", action="store_true",
+                   help="also return past tickets without RCA (default: only tickets with RCA, see REQUIRE_RCA)")
     _model_arg(q, threshold=True)
 
     r = sub.add_parser("reembed", help="rebuild embeddings from stored summary+description (no Jira calls)")

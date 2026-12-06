@@ -7,7 +7,8 @@ with their status and RCA (root cause analysis), so you can see how the same pro
 - **Fetches the ticket itself:** you send only the ID. The service reads the summary and description from Jira.
 - **Read-only Jira:** it never creates, edits, comments on, transitions or deletes anything.
 - **Local embeddings:** BGE-M3, baked into the Docker image. No paid APIs, no LLM, no cloud, no model download at start.
-- **Only good matches:** up to 3 past tickets with similarity ≥ **0.73** (BGE-M3's threshold from manual verification).
+- **Only good matches, with their RCA:** up to 3 past tickets **that have an RCA**, with similarity ≥ **0.73**
+  (BGE-M3's threshold from manual verification).
 - **Grows every night:** CS tickets whose RCA was filled that day are added to the searchable history.
 
 ---
@@ -150,9 +151,10 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/similar -H "Content-Type: applicati
 
 In the browser: open **http://127.0.0.1:8000/docs**, pick an endpoint, click **Try it out**.
 
-The result is up to 3 past tickets with similarity ≥ 0.73, best first, each with status, RCA and Jira link
-(`STRONG MATCH` = 0.80 or above). If none qualify, it names the closest ticket and its score. Options:
-`--threshold 0` shows the top 3 regardless of score, and `--threshold 0.80` shows only strong matches.
+The result is up to 3 past tickets **that have an RCA**, with similarity ≥ 0.73, best first, each with its Jira ID,
+status, RCA and link (`STRONG MATCH` = 0.80 or above). If none qualify, it names the closest ticket and its score.
+Options: `--threshold 0` shows the top 3 regardless of score, `--threshold 0.80` shows only strong matches, and
+`--all-tickets` also includes past tickets without an RCA.
 
 ### Step 7: keep it up to date (automatic)
 
@@ -189,7 +191,7 @@ Interactive docs with every field: **http://127.0.0.1:8000/docs**
 ### `GET /api/v1/similar/{jira_id}`: search by ticket ID
 
 The service fetches the ticket from Jira (read-only), embeds its summary and cleaned description, and returns up to
-3 past tickets with similarity ≥ 0.73, best first.
+3 past tickets **that have an RCA**, with similarity ≥ 0.73, best first.
 
 ```bash
 curl -s http://127.0.0.1:8000/api/v1/similar/CS-1234 -H "X-API-Key: $API_KEY"
@@ -213,7 +215,10 @@ curl -s http://127.0.0.1:8000/api/v1/similar/CS-1234 -H "X-API-Key: $API_KEY"
 - `matches` holds only tickets with similarity ≥ `threshold`, at most `top_k`. `strong: true` means ≥ 0.80.
 - When nothing reaches the threshold, `matches` is `[]` and `closest` names the best candidate and its score.
 - The ticket itself is never returned as its own match.
-- Optional query parameters: `?threshold=0.80` (0–1) and `?top_k=5` (1–10) override the defaults for one call.
+- Only past tickets **with an RCA filled** are searched, so every match has its `rca`. With `?rca_only=false`, tickets
+  without an RCA are searched too. The default comes from `REQUIRE_RCA`.
+- Optional query parameters: `?threshold=0.80` (0–1), `?top_k=5` (1–10) and `?rca_only=false` override the defaults
+  for one call.
 
 ### `POST /api/v1/similar`: search by text
 
@@ -323,9 +328,10 @@ Four embedding models were compared on 61 new tickets (Oct–Dec 2026). For each
 | `JIRA_STATUSES` | `Closed,Done,Not a bug,Permanent Fix Needed,Permanent Fix Not Required` | Statuses loaded by `ingest` |
 | `JIRA_CREATED_ON_OR_BEFORE` | `2026-09-30` | History cutoff for `ingest` |
 | `JIRA_PRODUCT_FIELD` | `Product` | Field name or id holding the product |
-| `JIRA_RCA_FIELD` | `RCA` | Field name or id holding the RCA |
+| `JIRA_RCA_FIELD` | `customfield_10066` | Field holding the RCA. Use the id: three Jira fields are named "RCA" |
 | `SIMILARITY_THRESHOLD` | blank = model's own (0.73) | Minimum similarity for a match |
 | `TOP_K` | `3` | Maximum matches returned |
+| `REQUIRE_RCA` | `true` | Search only past tickets whose RCA is filled (per call: `?rca_only=false`, `--all-tickets`) |
 | `API_KEY` | blank = no auth | Required `X-API-Key` header value |
 | `API_HOST_PORT` | `8000` | Host port of the API container |
 | `SYNC_TIME`, `SYNC_TIMEZONE` | `23:30`, `Asia/Kolkata` | When the nightly sync runs |

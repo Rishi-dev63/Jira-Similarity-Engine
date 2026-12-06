@@ -53,6 +53,7 @@ class SearchResult:
     threshold: float
     strong_threshold: float
     top_k: int
+    rca_only: bool                             # True: only past tickets with RCA filled were searched
     matches: list[Match] = field(default_factory=list)
     closest: dict[str, Any] | None = None     # best candidate when nothing reached the threshold
     took_ms: int = 0
@@ -101,16 +102,17 @@ class SimilarityService:
         return parsed.record
 
     # --- search -----------------------------------------------------------------
-    def search_ticket(self, jira_id: str, threshold: float | None = None, top_k: int | None = None) -> SearchResult:
+    def search_ticket(self, jira_id: str, threshold: float | None = None, top_k: int | None = None,
+                      rca_only: bool | None = None) -> SearchResult:
         t0 = time.perf_counter()
         rec = self.fetch_ticket(jira_id)
         query = {"jira_id": rec.jira_id, "summary": rec.summary, "status": rec.status, "product": rec.product,
                  "created_at": rec.created_at.isoformat() if rec.created_at else None, "source": "jira"}
-        return self._search(rec.embedded_text, query, rec.jira_id, threshold, top_k, t0)
+        return self._search(rec.embedded_text, query, rec.jira_id, threshold, top_k, t0, rca_only)
 
     def search_text(self, summary: str | None, description: str | None, product: str | None = None,
                     jira_id: str | None = None, threshold: float | None = None,
-                    top_k: int | None = None) -> SearchResult:
+                    top_k: int | None = None, rca_only: bool | None = None) -> SearchResult:
         t0 = time.perf_counter()
         _, text = build_embed_text(summary, description)
         if not text:
@@ -118,17 +120,18 @@ class SimilarityService:
         key = normalize_issue_key(jira_id) if jira_id else None
         query = {"jira_id": key, "summary": summary, "status": None, "product": product, "created_at": None,
                  "source": "text"}
-        return self._search(text, query, key, threshold, top_k, t0)
+        return self._search(text, query, key, threshold, top_k, t0, rca_only)
 
     def _search(self, text: str, query: dict[str, Any], exclude: str | None, threshold: float | None,
-                top_k: int | None, t0: float) -> SearchResult:
+                top_k: int | None, t0: float, rca_only: bool | None = None) -> SearchResult:
         s = self.settings
         thr = s.similarity_threshold if threshold is None else threshold
         k = s.top_k if top_k is None else top_k
+        rca = s.require_rca if rca_only is None else rca_only
         with self._embed_lock:
             vec = self.embedder.embed_query(text)
         with self._connection() as conn:
-            rows = db.similar_issues(conn, s.model.key, vec, top_k=k, exclude_jira_id=exclude)
+            rows = db.similar_issues(conn, s.model.key, vec, top_k=k, exclude_jira_id=exclude, with_rca=rca)
         base = f"{s.jira_base_url}/browse/" if s.jira_base_url else None
         matches = [
             Match(rank=i, jira_id=r["jira_id"], similarity=round(float(r["similarity"]), 4),
@@ -141,7 +144,7 @@ class SimilarityService:
         if not matches and rows:
             closest = {"jira_id": rows[0]["jira_id"], "similarity": round(float(rows[0]["similarity"]), 4)}
         return SearchResult(query=query, model=s.model.key, threshold=thr, strong_threshold=s.model.strong_threshold,
-                            top_k=k, matches=matches, closest=closest,
+                            top_k=k, rca_only=rca, matches=matches, closest=closest,
                             took_ms=int((time.perf_counter() - t0) * 1000))
 
 

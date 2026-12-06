@@ -113,6 +113,9 @@ def init_schema(conn: psycopg.Connection, dim: int | None = None) -> None:
         )
         conn.execute(f"ALTER TABLE {ISSUES_TABLE} ADD COLUMN IF NOT EXISTS embedded_text TEXT")
         conn.execute(f"ALTER TABLE {ISSUES_TABLE} ADD COLUMN IF NOT EXISTS rca TEXT")
+        # set when the nightly RCA sync stored/refreshed the ticket: such tickets may lie outside the
+        # history JQL (newer, other status) and must never be treated as stale by `ingest`
+        conn.execute(f"ALTER TABLE {ISSUES_TABLE} ADD COLUMN IF NOT EXISTS rca_synced_at TIMESTAMPTZ")
         conn.execute(f"CREATE INDEX IF NOT EXISTS {ISSUES_TABLE}_product_idx ON {ISSUES_TABLE} (lower(product))")
         conn.execute(f"CREATE INDEX IF NOT EXISTS {ISSUES_TABLE}_status_idx ON {ISSUES_TABLE} (status)")
         conn.execute(
@@ -380,23 +383,26 @@ def embedding_hashes(conn: psycopg.Connection, model: str, jira_ids: Iterable[st
     return {r["jira_id"]: r["text_hash"] for r in rows}
 
 
-def upsert_issue(conn: psycopg.Connection, rec: IssueRecord, update_rca: bool = True) -> None:
+def upsert_issue(conn: psycopg.Connection, rec: IssueRecord, update_rca: bool = True, from_sync: bool = False) -> None:
     """Insert or update a historical ticket's text and metadata (embeddings are stored separately).
-    update_rca=False keeps the stored RCA (used when the RCA field was not fetched)."""
+    update_rca=False keeps the stored RCA (used when the RCA field was not fetched).
+    from_sync=True marks the ticket as maintained by the nightly RCA sync."""
     conn.execute(
         f"""
         INSERT INTO {ISSUES_TABLE} AS h (jira_id, summary, description, product, status, created_at,
-            jira_updated_at, embedded_source, embedded_text, content_hash, rca)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            jira_updated_at, embedded_source, embedded_text, content_hash, rca, rca_synced_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CASE WHEN %s THEN now() END)
         ON CONFLICT (jira_id) DO UPDATE SET
             summary = EXCLUDED.summary, description = EXCLUDED.description,
             product = EXCLUDED.product, status = EXCLUDED.status, created_at = EXCLUDED.created_at,
             jira_updated_at = EXCLUDED.jira_updated_at, embedded_source = EXCLUDED.embedded_source,
             embedded_text = EXCLUDED.embedded_text, content_hash = EXCLUDED.content_hash,
-            rca = CASE WHEN %s THEN EXCLUDED.rca ELSE h.rca END, last_synced_at = now()
+            rca = CASE WHEN %s THEN EXCLUDED.rca ELSE h.rca END,
+            rca_synced_at = COALESCE(EXCLUDED.rca_synced_at, h.rca_synced_at), last_synced_at = now()
         """,
         (rec.jira_id, rec.summary, rec.description, rec.product, rec.status, rec.created_at,
-         rec.jira_updated_at, rec.embedded_source, rec.embedded_text, rec.content_hash, rec.rca, update_rca),
+         rec.jira_updated_at, rec.embedded_source, rec.embedded_text, rec.content_hash, rec.rca, from_sync,
+         update_rca),
     )
     conn.execute("DELETE FROM ingest_skipped WHERE jira_id = %s", (rec.jira_id,))
 
@@ -481,10 +487,12 @@ def save_new_matches(conn: psycopg.Connection, model: str, jira_id: str, rows: l
 
 
 def stale_rows(conn: psycopg.Connection, since) -> list[str]:
-    """Historical rows not refreshed by a full run that started at `since` (no longer match the JQL,
-    e.g. the ticket was re-opened or moved out of the configured statuses)."""
+    """Rows loaded by `ingest` that a full run started at `since` no longer returned (e.g. the ticket was
+    re-opened or moved out of the configured statuses). Tickets maintained by the nightly RCA sync are
+    excluded: they can legitimately lie outside the history JQL."""
     return [r["jira_id"] for r in conn.execute(
-        f"SELECT jira_id FROM {ISSUES_TABLE} WHERE last_synced_at < %s ORDER BY jira_id", (since,))]
+        f"SELECT jira_id FROM {ISSUES_TABLE} WHERE last_synced_at < %s AND rca_synced_at IS NULL ORDER BY jira_id",
+        (since,))]
 
 
 # --- search ---------------------------------------------------------------------
@@ -509,9 +517,11 @@ def similar_issues(
     exclude_jira_id: str | None = None,
     product_contains: str | None = None,
     min_similarity: float | None = None,
+    with_rca: bool = False,
 ) -> list[dict[str, Any]]:
     """Exact cosine-similarity search over `model`'s embeddings (no approximate index -> no missed
-    neighbours). With `min_similarity`, only matches at or above it are returned."""
+    neighbours). With `min_similarity`, only matches at or above it are returned; with `with_rca`,
+    only historical tickets whose RCA is filled."""
     where = ["e.model = %s"]
     params: list[Any] = [query_embedding, model]
     if exclude_jira_id:
@@ -521,6 +531,8 @@ def similar_issues(
         escaped = product_contains.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         where.append("h.product ILIKE %s")
         params.append(f"%{escaped}%")
+    if with_rca:
+        where.append("h.rca IS NOT NULL AND btrim(h.rca) <> ''")
     if min_similarity is not None:
         where.append("1 - (e.embedding <=> %s) >= %s")
         params.extend([query_embedding, min_similarity])

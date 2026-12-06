@@ -91,7 +91,8 @@ def run_sync(
     try:
         fields = fields_to_fetch(product_field_id, rca_field_id)
         for issues, _ in client.iter_search_pages(jql, fields, None, settings.jira_page_size):
-            page = store_issues(settings, conn, embedder, issues, product_field_id, rca_field_id, seen)
+            page = store_issues(settings, conn, embedder, issues, product_field_id, rca_field_id, seen,
+                                from_sync=True)
             result.fetched += len(issues)
             result.embedded += page.embedded
             result.unchanged += page.unchanged

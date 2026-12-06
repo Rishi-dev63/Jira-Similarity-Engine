@@ -167,6 +167,7 @@ def store_issues(
     rca_field_id: str | None,
     seen: set[str],
     in_transaction=None,
+    from_sync: bool = False,
 ) -> PageResult:
     """Parse one page of Jira issues, embed new/changed ones with settings.model, and store text,
     metadata, RCA and vectors in ONE transaction (`in_transaction(conn, result)` runs inside it,
@@ -200,7 +201,7 @@ def store_issues(
 
     with conn.transaction():
         for rec, _ in records:                   # text + metadata + RCA (refreshed every run)
-            db.upsert_issue(conn, rec, update_rca=rca_field_id is not None)
+            db.upsert_issue(conn, rec, update_rca=rca_field_id is not None, from_sync=from_sync)
         for rec, _ in to_embed:                  # vectors for this model only
             db.save_embedding(conn, model, rec.jira_id, rec.content_hash, rec.embedding)
         for key, reason in res.skipped:

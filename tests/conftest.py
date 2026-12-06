@@ -29,4 +29,4 @@ def conn():
 @pytest.fixture
 def settings():
     return replace(load_settings(), model=FAKE, similarity_threshold=0.5, threshold_from_env=None,
-                   api_key=None, top_k=3, jira_base_url="https://x.atlassian.net")
+                   api_key=None, top_k=3, jira_base_url="https://x.atlassian.net", require_rca=False)

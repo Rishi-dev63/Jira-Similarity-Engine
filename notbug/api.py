@@ -49,6 +49,7 @@ class SearchOut(BaseModel):
     threshold: float
     strong_threshold: float
     top_k: int
+    rca_only: bool = Field(description="true: only past tickets with RCA filled were searched")
     matches: list[MatchOut] = Field(description="only matches with similarity >= threshold, best first")
     closest: dict[str, Any] | None = Field(None, description="best candidate when no match reached the threshold")
     took_ms: int
@@ -61,6 +62,7 @@ class TextIn(BaseModel):
     jira_id: str | None = Field(None, description="excluded from the results if it is already stored")
     threshold: float | None = Field(None, ge=0, le=1)
     top_k: int | None = Field(None, ge=1, le=10)
+    rca_only: bool | None = Field(None, description="only past tickets with RCA (default: REQUIRE_RCA, true)")
 
 
 # --- app ------------------------------------------------------------------------------
@@ -140,8 +142,12 @@ def create_app(settings: Settings | None = None, service: SimilarityService | No
         with service._connection() as conn:
             cov = db.model_coverage(conn, settings.model.key)
             sync = db.get_sync_state(conn, "nightly-rca")
+            with_rca = conn.execute(
+                f"SELECT count(*) AS n FROM {db.ISSUES_TABLE} WHERE rca IS NOT NULL AND btrim(rca) <> ''"
+            ).fetchone()["n"]
         return {"status": "ok", "version": __version__, "model": settings.model.key,
                 "threshold": settings.similarity_threshold, "top_k": settings.top_k,
+                "rca_only": settings.require_rca, "tickets_with_rca": with_rca,
                 "historical_tickets": cov["total"], "embedded": cov["embedded"], "outdated": cov["outdated"],
                 "last_nightly_sync": (sync or {}).get("last_success_started_at")}
 
@@ -151,10 +157,11 @@ def create_app(settings: Settings | None = None, service: SimilarityService | No
         jira_id: str = Path(..., examples=["CS-1234"]),
         threshold: float | None = Query(None, ge=0, le=1, description="default: the model's tuned threshold"),
         top_k: int | None = Query(None, ge=1, le=10),
+        rca_only: bool | None = Query(None, description="only past tickets with RCA (default: REQUIRE_RCA, true)"),
         service: SimilarityService = Depends(svc),
     ) -> dict[str, Any]:
         try:
-            return service.search_ticket(jira_id, threshold, top_k).to_dict()
+            return service.search_ticket(jira_id, threshold, top_k, rca_only).to_dict()
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -162,7 +169,7 @@ def create_app(settings: Settings | None = None, service: SimilarityService | No
     def similar_by_text(body: TextIn, service: SimilarityService = Depends(svc)) -> dict[str, Any]:
         try:
             return service.search_text(body.summary, body.description, body.product, body.jira_id,
-                                       body.threshold, body.top_k).to_dict()
+                                       body.threshold, body.top_k, body.rca_only).to_dict()
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
